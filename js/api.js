@@ -109,6 +109,8 @@ export class GitHub {
   createIssue(body) { return this.req(`${this.r}/issues`, { method: 'POST', body }); }
   updateIssue(n, body) { return this.req(`${this.r}/issues/${n}`, { method: 'PATCH', body }); }
 
+  requests() { return this.listAll(`${this.r}/issues?labels=app-request&state=all&per_page=100`); }
+
   comments(n) { return this.listAll(`${this.r}/issues/${n}/comments?per_page=100`); }
   addComment(n, body) { return this.req(`${this.r}/issues/${n}/comments`, { method: 'POST', body: { body } }); }
 }

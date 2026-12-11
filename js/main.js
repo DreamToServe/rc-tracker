@@ -22,6 +22,8 @@ const S = {
   comments: new Map(),
   openComments: new Set(),
   modalN: null,
+  requests: [],
+  reqFilter: 'open',
   search: '',
   syncing: false,
   syncError: null,
@@ -155,7 +157,8 @@ const slimMs = (m) => ({ number: m.number, title: m.title, description: (m.descr
 const slimComment = (c) => ({ id: c.id, login: c.user?.login || 'ghost', avatar: c.user?.avatar_url ? c.user.avatar_url + (c.user.avatar_url.includes('?') ? '&' : '?') + 's=40' : '', body: (c.body || '').replace(/\r\n/g, '\n'), created_at: c.created_at });
 
 const labelNames = (i) => i.labels.map((l) => l.name);
-const issueByN = (n) => S.issues.find((i) => i.number === n);
+const issueByN = (n) => S.issues.find((i) => i.number === n) || S.requests.find((i) => i.number === n);
+const slimRequest = (i) => ({ ...slimIssue(i), author: i.user?.login || 'ghost', created_at: i.created_at || '' });
 const isRemoved = (i) => i.state === 'closed' && i.state_reason === 'not_planned';
 
 function ownerOf(i) {
@@ -269,6 +272,7 @@ function saveCache() {
     localStorage.setItem(CACHE_PREFIX + S.auth.repo, JSON.stringify({
       config: S.config, milestones: S.milestones, weekNo: S.weekNo, user: S.user,
       issues: S.issues.filter((i) => !i._pending),
+      requests: S.requests,
     }));
   } catch {}
 }
@@ -281,6 +285,7 @@ function loadCache() {
     S.user = c.user || null;
     S.weekNo = defaultWeek(weeks());
     if (c.weekNo === S.weekNo) S.issues = c.issues || [];
+    S.requests = c.requests || [];
   } catch {}
 }
 
@@ -297,7 +302,7 @@ function renderShell() {
           <button type="button" id="pushBtn" class="btn btn-primary" title="Move open tasks to next Monday's week">Push Next Monday (+7d)</button>
           <button type="button" id="copyBtn" class="btn">Copy Monday Update Summary</button>
           <div class="seg" id="viewToggle" role="group" aria-label="View">
-            <button type="button" data-view="cards">Cards</button><button type="button" data-view="board">Board</button>
+            <button type="button" data-view="cards">Cards</button><button type="button" data-view="board">Board</button><button type="button" data-view="requests" title="Request a change to this app">Requests <span id="reqCount" class="seg-count" hidden></span></button>
           </div>
           <button type="button" id="settingsBtn" class="btn btn-icon" aria-label="Settings" title="Theme & settings">${ICON.gear}</button>
         </div>
@@ -322,7 +327,7 @@ function renderShell() {
       </div>
     </section>
     <section id="grid" class="grid"></section>
-    <section class="panel">
+    <section class="panel summary-panel">
       <div class="summary-head">
         <h3>Monday Check-In Preview</h3>
         <p class="muted small">Updates automatically as you check tasks, edit notes, or add items. Click "Copy Monday Update Summary" above to copy to clipboard.</p>
@@ -367,6 +372,10 @@ function renderWeekSelect() {
 function renderFilters() {
   document.querySelectorAll('#statusFilter [data-filter]').forEach((b) => b.classList.toggle('is-active', b.dataset.filter === S.prefs.statusFilter));
   document.querySelectorAll('#viewToggle [data-view]').forEach((b) => b.classList.toggle('is-active', b.dataset.view === S.prefs.view));
+  document.body.classList.toggle('view-requests', S.prefs.view === 'requests');
+  const open = S.requests.filter((r) => r.state === 'open').length;
+  const badge = $('#reqCount');
+  if (badge) { badge.textContent = open; badge.hidden = !open; }
 }
 
 function renderTabs() {
@@ -418,6 +427,12 @@ function renderBody() {
 
 function renderGrid() {
   const g = $('#grid');
+  if (S.prefs.view === 'requests') {
+    g.className = 'requests-wrap';
+    g.innerHTML = requestsHTML();
+    g.querySelectorAll('textarea.autosize').forEach(autosize);
+    return;
+  }
   const wk = currentWeek();
   if (!wk) {
     g.className = 'grid one';
@@ -579,6 +594,107 @@ function buildSummary() {
     });
   });
   return lines.join('\n');
+}
+
+/* ================= app change requests ================= */
+// Requests are issues in the data repo labelled `app-request` (no milestone, so they never
+// show up as sprint tasks). Avi's agent works through them; see CLAUDE.md in the app repo.
+
+const REQUEST_KINDS = [
+  ['feature', 'Feature idea'],
+  ['bug', 'Bug'],
+  ['tweak', 'Small tweak'],
+];
+function requestKind(r) {
+  const k = labelNames(r).find((n) => n.startsWith('kind:'))?.slice(5);
+  return REQUEST_KINDS.find(([id]) => id === k) || REQUEST_KINDS[0];
+}
+function requestStatus(r) {
+  if (r.state === 'closed') return r.state_reason === 'not_planned' ? 'Closed' : 'Shipped';
+  return labelNames(r).includes('request:in-progress') ? 'In progress' : 'New';
+}
+
+function requestsHTML() {
+  const list = S.requests
+    .filter((r) => (S.reqFilter === 'open' ? r.state === 'open' : r.state === 'closed'))
+    .sort((a, b) => b.number - a.number);
+  const openCount = S.requests.filter((r) => r.state === 'open').length;
+  const doneCount = S.requests.length - openCount;
+  return `<section class="panel req-intro">
+      <h2>Request a change to this app</h2>
+      <p class="muted">Something broken, missing, or annoying in the tracker? Ask for it here. Avi's agent picks these up, posts updates in the comments, and marks each one <b>Shipped</b> when it's live.</p>
+      <form class="req-form">
+        <div class="req-form-row">
+          <label class="field req-kind"><span class="eyebrow">Type</span><select class="input" name="kind">${REQUEST_KINDS.map(([id, label]) => `<option value="${id}">${label}</option>`).join('')}</select></label>
+          <label class="field req-title-field"><span class="eyebrow">What should change?</span><input class="input" type="text" name="title" required maxlength="200" placeholder="e.g. Show due dates on task cards" /></label>
+        </div>
+        <label class="field"><span class="eyebrow">Details (optional)</span><textarea class="input autosize" name="details" rows="3" placeholder="What you were trying to do, what happened, what you'd like instead. Links and examples help."></textarea></label>
+        <div class="row"><button type="submit" class="btn btn-primary">Send request</button><span class="muted small">Posting as @${esc(S.user?.login || 'you')}</span></div>
+      </form>
+    </section>
+    <section class="req-list-wrap">
+      <div class="req-list-head">
+        <h3>Requests</h3>
+        <div class="seg" role="group" aria-label="Request filter">
+          <button type="button" data-reqfilter="open" class="${S.reqFilter === 'open' ? 'is-active' : ''}">Open (${openCount})</button>
+          <button type="button" data-reqfilter="closed" class="${S.reqFilter === 'closed' ? 'is-active' : ''}">Done (${doneCount})</button>
+        </div>
+      </div>
+      <div class="req-list">${list.length ? list.map(requestCardHTML).join('') : `<div class="empty">${S.reqFilter === 'open' ? 'No open requests. Ask for something above.' : 'Nothing shipped yet.'}</div>`}</div>
+    </section>`;
+}
+
+function requestCardHTML(r) {
+  const [kindId, kindLabel] = requestKind(r);
+  const st = requestStatus(r);
+  const open = S.openComments.has(r.number);
+  const mine = S.user?.login && r.author?.toLowerCase() === S.user.login.toLowerCase();
+  return `<article class="req ${r.state === 'closed' ? 'is-closed' : ''}" data-n="${r.number}">
+    <div class="req-top">
+      <span class="badge kind-${kindId}">${kindLabel}</span>
+      <h4 class="req-title">${esc(r.title)}</h4>
+      <span class="chip req-st st-${slug(st)}">${st}</span>
+    </div>
+    ${r.body ? `<div class="req-body">${linkify(r.body)}</div>` : ''}
+    <div class="task-foot">
+      <span class="muted small">@${esc(r.author)} · ${esc(fmtTime(r.created_at))}</span>
+      <button type="button" class="link-btn" data-act="comments" aria-expanded="${open}">${ICON.comment} ${r.comments} ${r.comments === 1 ? 'comment' : 'comments'}</button>
+      ${r.html_url ? `<a class="issue-link" href="${esc(r.html_url)}" target="_blank" rel="noopener">#${r.number}</a>` : ''}
+      ${mine && r.state === 'open' ? '<button type="button" class="link-btn push-right" data-act="withdraw">Withdraw</button>' : ''}
+    </div>
+    ${open ? commentsHTML(r.number) : ''}
+  </article>`;
+}
+
+async function createRequest(form) {
+  const title = form.elements.namedItem('title').value.trim();
+  const details = form.elements.namedItem('details').value.trim();
+  const kind = form.elements.namedItem('kind').value;
+  if (!title) return;
+  const btn = form.querySelector('button[type=submit]');
+  btn.disabled = true;
+  try {
+    const { data } = await S.gh.createIssue({ title, body: details, labels: ['app-request', `kind:${kind}`] });
+    S.requests.push(slimRequest(data));
+    S.reqFilter = 'open';
+    form.reset();
+    document.activeElement?.blur();
+    saveCache();
+    renderFilters();
+    renderBody();
+    toast("Request sent. Avi's agent will pick it up.");
+  } catch (e) {
+    toast(`Couldn't send request: ${e.message}`, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function withdrawRequest(n) {
+  const ok = await confirmDialog({ title: 'Withdraw this request?', body: 'It moves to Done as "Closed". You can reopen it on GitHub later.', ok: 'Withdraw' });
+  if (!ok) return;
+  await patchIssue(n, { state: 'closed', state_reason: 'not_planned' }, (x) => { x.state = 'closed'; x.state_reason = 'not_planned'; });
+  renderFilters();
 }
 
 /* ================= task modal ================= */
@@ -916,8 +1032,9 @@ async function sync({ force = false } = {}) {
   S.lastAttempt = Date.now();
   renderSync();
   try {
-    const [msR, cfgR] = await Promise.all([S.gh.milestones(), S.gh.config()]);
+    const [msR, cfgR, rqR] = await Promise.all([S.gh.milestones(), S.gh.config(), S.gh.requests()]);
     let changed = false;
+    if (!rqR.notModified) { S.requests = rqR.data.filter((x) => !x.pull_request).map(slimRequest); changed = true; }
     if (!cfgR.notModified) {
       const cfg = parseConfig(cfgR.data);
       if (JSON.stringify(cfg) !== JSON.stringify(S.config)) { S.config = cfg; changed = true; }
@@ -1218,10 +1335,11 @@ function bindEvents() {
     if (t.closest('#confirmRoot')) return;
     if (t.closest('#drawerRoot')) return settingsClick(e);
     if (t.classList.contains('task-backdrop')) return closeModal();
-    const el = t.closest('[data-act],[data-tab],[data-filter],[data-view],[data-start-week],#pushBtn,#copyBtn,#settingsBtn,#refreshBtn');
+    const el = t.closest('[data-act],[data-tab],[data-filter],[data-view],[data-reqfilter],[data-start-week],#pushBtn,#copyBtn,#settingsBtn,#refreshBtn');
     if (!el) return;
     if (el.dataset.tab) { S.prefs.activeTab = el.dataset.tab; P.savePrefs(S.prefs); renderBody(); return; }
     if (el.dataset.filter) { S.prefs.statusFilter = el.dataset.filter; P.savePrefs(S.prefs); renderFilters(); renderBody(); return; }
+    if (el.dataset.reqfilter) { S.reqFilter = el.dataset.reqfilter; renderBody(); return; }
     if (el.dataset.view) { S.prefs.view = el.dataset.view; P.savePrefs(S.prefs); renderFilters(); renderBody(); return; }
     if (el.hasAttribute('data-start-week')) return createWeek(nextMondayISO());
     switch (el.id) {
@@ -1236,6 +1354,7 @@ function bindEvents() {
       case 'comments': return toggleComments(n);
       case 'remove': return removeTask(n);
       case 'modal-close': return closeModal();
+      case 'withdraw': return withdrawRequest(n);
     }
   });
 
@@ -1261,6 +1380,7 @@ function bindEvents() {
     e.preventDefault();
     if (f.id === 'signinForm') return signIn(f);
     if (f.classList.contains('comment-form')) return postComment(f);
+    if (f.classList.contains('req-form')) return createRequest(f);
     if (f.classList.contains('add-form')) {
       const title = f.elements.namedItem('title').value.trim();
       if (!title) return;
