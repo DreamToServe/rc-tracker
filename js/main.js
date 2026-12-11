@@ -804,7 +804,15 @@ async function patchIssue(n, patch, mutate, rerender = true) {
   mutate(i);
   if (rerender) refreshViews(n);
   try {
-    const { data } = await S.gh.updateIssue(n, patch);
+    let res;
+    try { res = await S.gh.updateIssue(n, patch); }
+    catch (e) {
+      // Assignee not in the org yet: keep the owner label, skip the assignment.
+      if (e.status !== 422 || !patch.assignees) throw e;
+      const { assignees, ...rest } = patch;
+      res = await S.gh.updateIssue(n, rest);
+    }
+    const { data } = res;
     Object.assign(i, slimIssue(data));
     saveCache();
     if (rerender) refreshViews(n);
