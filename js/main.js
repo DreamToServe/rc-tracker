@@ -95,6 +95,7 @@ function autosize(t) {
 function isEditingIn(sel) {
   const a = document.activeElement;
   if (!a || !a.closest || !a.closest(sel)) return false;
+  if (a.closest('.add-form')) return false; // add-task drafts survive re-renders (see keepAddDrafts)
   return a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && ['text', 'search'].includes(a.type));
 }
 
@@ -299,7 +300,7 @@ function renderShell() {
         <div class="brand" id="brand"></div>
         <div class="controls">
           <label class="week-pill"><span class="eyebrow">Monday Push:</span><select id="weekSelect" aria-label="Select Monday sprint week"></select></label>
-          <button type="button" id="pushBtn" class="btn btn-primary" title="Move open tasks to next Monday's week">Push Next Monday (+7d)</button>
+          <button type="button" id="pushBtn" class="btn" title="Move open tasks to next Monday's week">Push Next Monday (+7d)</button>
           <button type="button" id="copyBtn" class="btn">Copy Monday Update Summary</button>
           <div class="seg" id="viewToggle" role="group" aria-label="View">
             <button type="button" data-view="cards">Cards</button><button type="button" data-view="board">Board</button><button type="button" data-view="requests" title="Request a change to this app">Requests <span id="reqCount" class="seg-count" hidden></span></button>
@@ -425,8 +426,30 @@ function renderBody() {
   renderGrid();
 }
 
+// Keep a half-typed new task (title, owner, priority) and the cursor across a re-render.
+function keepAddDrafts(g) {
+  const a = document.activeElement;
+  const key = (f) => f.dataset.owner || 'board';
+  const drafts = [...g.querySelectorAll('.add-form')]
+    .filter((f) => f.contains(a) || f.elements.namedItem('title').value)
+    .map((f) => ({ key: key(f), focus: f.contains(a) ? a.name : null, vals: [...f.elements].filter((el) => el.name).map((el) => [el.name, el.value]) }));
+  return () => {
+    for (const d of drafts) {
+      const f = [...g.querySelectorAll('.add-form')].find((x) => key(x) === d.key);
+      if (!f) continue;
+      for (const [name, v] of d.vals) {
+        const el = f.elements.namedItem(name);
+        if (el && (el.tagName !== 'SELECT' || [...el.options].some((o) => o.value === v))) el.value = v;
+      }
+      const el = d.focus && f.elements.namedItem(d.focus);
+      if (el) { el.focus({ preventScroll: true }); if (el.type === 'text') el.setSelectionRange(el.value.length, el.value.length); }
+    }
+  };
+}
+
 function renderGrid() {
   const g = $('#grid');
+  const restoreDrafts = keepAddDrafts(g);
   if (S.prefs.view === 'requests') {
     g.className = 'requests-wrap';
     g.innerHTML = requestsHTML();
@@ -450,6 +473,7 @@ function renderGrid() {
     g.innerHTML = ms.length ? ms.map((m) => memberCardHTML(m, wk)).join('') : '<div class="panel empty-state"><p class="muted">No team members yet. Add them to config.json in the data repo.</p></div>';
   }
   g.querySelectorAll('textarea.autosize').forEach(autosize);
+  restoreDrafts();
 }
 
 const prioritySelect = (pr) => `<select class="pill-select prio-${pr.toLowerCase()}" data-act="priority" aria-label="Priority">${PRIORITIES.map((p) => `<option ${p === pr ? 'selected' : ''}>${p}</option>`).join('')}</select>`;
@@ -1394,8 +1418,8 @@ function bindEvents() {
       if (!title) return;
       const owner = f.dataset.owner || f.elements.namedItem('owner')?.value;
       if (!owner) return toast('Add team members to config.json first.', 'error');
+      f.elements.namedItem('title').value = ''; // before createTask re-renders, so the draft isn't carried over
       createTask(owner, title, f.elements.namedItem('priority').value);
-      f.elements.namedItem('title').value = '';
     }
   });
 
@@ -1413,6 +1437,8 @@ function bindEvents() {
       if (S.modalN) return closeModal();
     }
     if (e.key === 'Enter' && (t.dataset?.act === 'title' || t.dataset?.focus)) { e.preventDefault(); t.blur(); }
+    // Enter on a new task's priority/owner dropdown adds the task, same as Enter in its title box.
+    if (e.key === 'Enter' && t.tagName === 'SELECT' && t.closest('.add-form')) { e.preventDefault(); t.closest('.add-form').requestSubmit(); }
     if (e.key === 'Enter' && t.classList?.contains('bcard')) { e.preventDefault(); openTask(Number(t.dataset.n)); }
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && t.closest?.('.comment-form')) { e.preventDefault(); t.closest('.comment-form').requestSubmit(); }
   });
