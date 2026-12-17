@@ -102,6 +102,8 @@ function isEditingIn(sel) {
 const ICON = {
   gear: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
   comment: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+  more: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
+  bell: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
   refresh: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>',
 };
 
@@ -508,6 +510,7 @@ function taskRowHTML(i) {
         <div class="task-ctrls">
           ${prioritySelect(priorityOf(i))}
           ${statusSelect(st)}
+          <button type="button" class="icon-btn" data-act="open" title="Task actions" aria-label="Task actions">${ICON.more}</button>
           <button type="button" class="icon-btn danger" data-act="remove" title="Remove task" aria-label="Remove task">✕</button>
         </div>
       </div>
@@ -739,24 +742,46 @@ function renderModal() {
   if (!i || isRemoved(i)) return closeModal();
   const owner = ownerOf(i);
   const people = team().filter((m) => !m.pseudo);
+  const st = statusOf(i);
+  const pr = priorityOf(i);
+  const done = st === 'Done';
+  const om = member(owner);
+  const opt = (act, val, on, label, cls = '') => `<button type="button" class="opt ${cls} ${on ? 'is-on' : ''}" data-act="${act}" data-val="${esc(val)}" aria-pressed="${on}">${label}</button>`;
+  let ask = '';
+  if (canAskForUpdates() && !done && owner !== meId() && om && !om.pseudo) {
+    ask = om.github
+      ? `<button type="button" class="btn btn-sm" data-act="ask-update" title="Posts a comment that @mentions ${esc(om.name)}; GitHub emails them.">${ICON.bell} Ask ${esc(om.name)} for an update</button>`
+      : `<button type="button" class="btn btn-sm" disabled title="${esc(om.name)} has no GitHub username in config.json yet.">${ICON.bell} Ask ${esc(om.name)} for an update</button>`;
+  }
   $('#modalRoot').innerHTML = `<div class="backdrop task-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-label="Task details" tabindex="-1" data-n="${i.number}">
     <div class="modal-head">
       <textarea class="input title-input autosize" rows="1" data-act="title" aria-label="Task title">${esc(i.title)}</textarea>
       <button type="button" class="icon-btn" data-act="modal-close" aria-label="Close">✕</button>
     </div>
-    <div class="modal-fields">
-      <label class="field"><span class="eyebrow">Owner</span><select class="input" data-act="owner">
-        ${people.map((m) => `<option value="${esc(m.id)}" ${m.id === owner ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
-        ${owner === 'unassigned' ? '<option value="unassigned" selected>Unassigned</option>' : ''}
-      </select></label>
-      <label class="field"><span class="eyebrow">Priority</span>${prioritySelect(priorityOf(i)).replace('pill-select', 'input pill-input')}</label>
-      <label class="field"><span class="eyebrow">Status</span>${statusSelect(statusOf(i)).replace('pill-select', 'input pill-input')}</label>
+    <div class="modal-actions">
+      ${done
+        ? '<button type="button" class="btn btn-sm" data-act="reopen">↺ Reopen task</button>'
+        : '<button type="button" class="btn btn-sm btn-ok" data-act="complete">✓ Mark complete</button>'}
+      ${ask}
+      <span class="spacer"></span>
+      <button type="button" class="btn btn-danger-ghost btn-sm" data-act="remove">Delete task</button>
+    </div>
+    <div class="qa">
+      <div class="qa-row"><span class="eyebrow">Pass to</span><div class="qa-opts">
+        ${people.map((m) => opt('set-owner', m.id, m.id === owner, `<span class="dot" style="--m:${esc(m.color)}"></span>${esc(m.name)}`)).join('')}
+        ${owner === 'unassigned' ? '<span class="opt is-on">Unassigned</span>' : ''}
+      </div></div>
+      <div class="qa-row"><span class="eyebrow">Priority</span><div class="qa-opts">
+        ${PRIORITIES.map((p) => opt('set-priority', p, p === pr, p, p === pr ? `prio-${p.toLowerCase()}` : '')).join('')}
+      </div></div>
+      <div class="qa-row"><span class="eyebrow">Status</span><div class="qa-opts">
+        ${STATUSES.map((x) => opt('set-status', x, x === st, x, x === st ? `status-${slug(x)}` : '')).join('')}
+      </div></div>
     </div>
     <label class="field"><span class="eyebrow">Notes</span><textarea class="input autosize note-lg" rows="3" data-act="note" placeholder="Add notes, blockers, or progress updates...">${esc(i.body)}</textarea></label>
     <div class="field"><span class="eyebrow">Comments</span>${commentsHTML(i.number)}</div>
     <div class="modal-foot">
       ${i.html_url ? `<a href="${esc(i.html_url)}" target="_blank" rel="noopener" class="link-btn">Open #${i.number} on GitHub ↗</a>` : '<span></span>'}
-      <button type="button" class="btn btn-danger-ghost btn-sm" data-act="remove">Remove task</button>
     </div>
   </div></div>`;
   $('#modalRoot').querySelectorAll('textarea.autosize').forEach(autosize);
@@ -792,6 +817,43 @@ function toggleComments(n) {
   renderBody();
 }
 
+function appendComment(n, data) {
+  const c = S.comments.get(n) || { list: [] };
+  c.list = [...(c.list || []), slimComment(data)];
+  delete c.loading; delete c.error;
+  S.comments.set(n, c);
+  const i = issueByN(n);
+  if (i) i.comments = c.list.length;
+  updateCommentLists(n);
+}
+
+// config.json "admins": member ids who see "Ask for an update". Missing or empty means everyone.
+function canAskForUpdates() {
+  const admins = (S.config?.admins || []).map((a) => String(a).toLowerCase());
+  return !admins.length || admins.includes(meId());
+}
+
+async function askForUpdate(n) {
+  const i = issueByN(n);
+  const m = i && member(ownerOf(i));
+  if (!m?.github) return;
+  const ok = await confirmDialog({
+    title: `Ask ${m.name} for an update?`,
+    body: `This posts a comment on the task that mentions @${m.github}. GitHub emails them and shows it in their notifications.`,
+    ok: 'Send request',
+  });
+  if (!ok) return;
+  const me = member(meId())?.name || `@${S.user?.login || 'a teammate'}`;
+  try {
+    const { data } = await S.gh.addComment(n, `@${m.github}, ${me} is asking for a progress update on this task. Reply here or update the task's notes when you can.`);
+    appendComment(n, data);
+    renderBody();
+    toast(`Asked ${m.name} for an update.`);
+  } catch (e) {
+    toast(`Couldn't send the request: ${e.message}`, 'error');
+  }
+}
+
 async function postComment(form) {
   const n = Number(form.dataset.n);
   const ta = form.elements.namedItem('body');
@@ -801,15 +863,9 @@ async function postComment(form) {
   btn.disabled = true;
   try {
     const { data } = await S.gh.addComment(n, text);
-    const c = S.comments.get(n) || { list: [] };
-    c.list = [...(c.list || []), slimComment(data)];
-    delete c.loading; delete c.error;
-    S.comments.set(n, c);
-    const i = issueByN(n);
-    if (i) i.comments = c.list.length;
+    appendComment(n, data);
     ta.value = '';
     autosize(ta);
-    updateCommentLists(n);
     ta.blur();
     renderBody();
   } catch (e) {
@@ -870,6 +926,11 @@ function setPriority(n, pr) {
   if (!i) return;
   const labels = labelNames(i).filter((l) => !l.startsWith('priority:')).concat(`priority:${pr.toLowerCase()}`);
   return patchIssue(n, { labels }, (x) => { x.labels = labels.map((name) => ({ name })); });
+}
+
+async function passTo(n, id) {
+  const ok = await setOwner(n, id);
+  if (ok) toast(`Passed to ${member(id)?.name || id}.`);
 }
 
 function setOwner(n, id) {
@@ -1368,7 +1429,12 @@ function bindEvents() {
     if (t.closest('#drawerRoot')) return settingsClick(e);
     if (t.classList.contains('task-backdrop')) return closeModal();
     const el = t.closest('[data-act],[data-tab],[data-filter],[data-view],[data-reqfilter],[data-start-week],#pushBtn,#copyBtn,#settingsBtn,#refreshBtn');
-    if (!el) return;
+    if (!el) {
+      // Clicking a task row's empty space opens its actions popup.
+      const row = t.closest('.task[data-n]');
+      if (row && !t.closest('input,select,textarea,button,a,label,.comments')) openTask(Number(row.dataset.n));
+      return;
+    }
     if (el.dataset.tab) { S.prefs.activeTab = el.dataset.tab; P.savePrefs(S.prefs); renderBody(); return; }
     if (el.dataset.filter) { S.prefs.statusFilter = el.dataset.filter; P.savePrefs(S.prefs); renderFilters(); renderBody(); return; }
     if (el.dataset.reqfilter) { S.reqFilter = el.dataset.reqfilter; renderBody(); return; }
@@ -1387,6 +1453,12 @@ function bindEvents() {
       case 'remove': return removeTask(n);
       case 'modal-close': return closeModal();
       case 'withdraw': return withdrawRequest(n);
+      case 'complete': return setStatus(n, 'Done');
+      case 'reopen': return setStatus(n, 'Open');
+      case 'set-status': return el.getAttribute('aria-pressed') === 'true' ? null : setStatus(n, el.dataset.val);
+      case 'set-priority': return el.getAttribute('aria-pressed') === 'true' ? null : setPriority(n, el.dataset.val);
+      case 'set-owner': return el.getAttribute('aria-pressed') === 'true' ? null : passTo(n, el.dataset.val);
+      case 'ask-update': return askForUpdate(n);
     }
   });
 
