@@ -31,6 +31,11 @@ const S = {
   lastAttempt: 0,
   pendingRender: false,
   weekSig: '',
+  repoLabels: null,    // label names in the data repo, for tag suggestions
+  notePreview: false,  // task popup: show the rendered Markdown instead of the editor
+  previewText: '',
+  mdCache: new Map(),
+  editingComment: null,
 };
 
 /* ================= utilities ================= */
@@ -160,6 +165,10 @@ const slimMs = (m) => ({ number: m.number, title: m.title, description: (m.descr
 const slimComment = (c) => ({ id: c.id, login: c.user?.login || 'ghost', avatar: c.user?.avatar_url ? c.user.avatar_url + (c.user.avatar_url.includes('?') ? '&' : '?') + 's=40' : '', body: (c.body || '').replace(/\r\n/g, '\n'), created_at: c.created_at });
 
 const labelNames = (i) => i.labels.map((l) => l.name);
+// Labels the tracker manages itself; anything else on an issue is a free-form tag.
+const SYSTEM_LABEL = /^(owner|priority|status|kind|request):|^app-request$/i;
+const tagsOf = (i) => labelNames(i).filter((l) => !SYSTEM_LABEL.test(l));
+const tagChips = (i) => tagsOf(i).map((t) => `<span class="tag">${esc(t)}</span>`).join('');
 const issueByN = (n) => S.issues.find((i) => i.number === n) || S.requests.find((i) => i.number === n);
 const slimRequest = (i) => ({ ...slimIssue(i), author: i.user?.login || 'ghost', created_at: i.created_at || '' });
 const isRemoved = (i) => i.state === 'closed' && i.state_reason === 'not_planned';
@@ -264,7 +273,7 @@ function matchesFilters(i) {
   if (S.prefs.statusFilter === 'done' && !done) return false;
   const q = S.search.trim().toLowerCase();
   if (!q) return true;
-  return [i.title, i.body, priorityOf(i), statusOf(i), `#${i.number}`].some((s) => s.toLowerCase().includes(q));
+  return [i.title, i.body, priorityOf(i), statusOf(i), `#${i.number}`, ...tagsOf(i)].some((s) => s.toLowerCase().includes(q));
 }
 
 /* ================= cache ================= */
@@ -517,6 +526,7 @@ function taskRowHTML(i) {
       <textarea class="input note autosize" rows="1" data-act="note" placeholder="Add notes, blockers, or progress updates..." aria-label="Task notes">${esc(i.body)}</textarea>
       <div class="task-foot">
         <button type="button" class="link-btn" data-act="comments" aria-expanded="${open}">${ICON.comment} ${i.comments} ${i.comments === 1 ? 'comment' : 'comments'}</button>
+        ${tagChips(i)}
         ${i.html_url ? `<a class="issue-link" href="${esc(i.html_url)}" target="_blank" rel="noopener" title="Open on GitHub">#${i.number}</a>` : '<span class="muted small">saving…</span>'}
       </div>
       ${open ? commentsHTML(i.number) : ''}
@@ -539,10 +549,19 @@ function commentListHTML(n) {
   if (!c || c.loading) return '<div class="muted small">Loading comments…</div>';
   if (c.error) return `<div class="small err">${esc(c.error)}</div>`;
   if (!c.list.length) return '<div class="muted small">No comments yet.</div>';
-  return c.list.map((x) => `<div class="comment">
+  const me = S.user?.login?.toLowerCase();
+  return c.list.map((x) => {
+    const mine = me && x.login.toLowerCase() === me;
+    const editing = mine && S.editingComment === x.id;
+    const tools = mine && !editing ? `<span class="comment-tools"><button type="button" class="link-btn" data-act="c-edit" data-cid="${x.id}">Edit</button><button type="button" class="link-btn danger" data-act="c-del" data-cid="${x.id}">Delete</button></span>` : '';
+    const text = editing
+      ? `<div class="comment-edit"><textarea class="input autosize" rows="2" aria-label="Edit comment">${esc(x.body)}</textarea><div class="comment-form-row"><span></span><span class="row-gap"><button type="button" class="btn btn-sm" data-act="c-cancel">Cancel</button><button type="button" class="btn btn-primary btn-sm" data-act="c-save" data-cid="${x.id}">Save</button></span></div></div>`
+      : `<div class="comment-text">${linkify(x.body)}</div>`;
+    return `<div class="comment" data-cid="${x.id}">
     ${x.avatar ? `<img class="avatar" src="${esc(x.avatar)}" alt="" width="22" height="22" />` : '<span class="avatar"></span>'}
-    <div class="comment-body"><div class="comment-meta"><b>${esc(x.login)}</b><span>${esc(fmtTime(x.created_at))}</span></div><div class="comment-text">${linkify(x.body)}</div></div>
-  </div>`).join('');
+    <div class="comment-body"><div class="comment-meta"><b>${esc(x.login)}</b><span>${esc(fmtTime(x.created_at))}</span>${tools}</div>${text}</div>
+  </div>`;
+  }).join('');
 }
 
 function addFormHTML(m) {
@@ -582,6 +601,7 @@ function boardCardHTML(i) {
     <div class="bcard-meta">
       <span class="owner-chip" style="--m:${m?.color || '#8f99a6'}">${esc(m?.name || 'Unassigned')}</span>
       <span class="badge prio-${pr.toLowerCase()}">${pr}</span>
+      ${tagChips(i)}
       ${i.comments ? `<span class="muted small icon-count">${ICON.comment} ${i.comments}</span>` : ''}
       ${i.number > 0 ? `<span class="muted small push-right">#${i.number}</span>` : ''}
     </div>
@@ -729,6 +749,8 @@ async function withdrawRequest(n) {
 function openTask(n) {
   if (!issueByN(n) || n < 0) return;
   S.modalN = n;
+  S.notePreview = false;
+  S.editingComment = null;
   renderModal();
   loadComments(n);
   setTimeout(() => $('#modalRoot .modal')?.focus(), 0);
@@ -755,7 +777,7 @@ function renderModal() {
   }
   $('#modalRoot').innerHTML = `<div class="backdrop task-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-label="Task details" tabindex="-1" data-n="${i.number}">
     <div class="modal-head">
-      <textarea class="input title-input autosize" rows="1" data-act="title" aria-label="Task title">${esc(i.title)}</textarea>
+      <textarea class="input title-input autosize" rows="1" data-act="title" aria-label="Task title (click to edit)" placeholder="Task title" title="Click to edit the title">${esc(i.title)}</textarea>
       <button type="button" class="icon-btn" data-act="modal-close" aria-label="Close">✕</button>
     </div>
     <div class="modal-actions">
@@ -778,13 +800,145 @@ function renderModal() {
         ${STATUSES.map((x) => opt('set-status', x, x === st, x, x === st ? `status-${slug(x)}` : '')).join('')}
       </div></div>
     </div>
-    <label class="field"><span class="eyebrow">Notes</span><textarea class="input autosize note-lg" rows="3" data-act="note" placeholder="Add notes, blockers, or progress updates...">${esc(i.body)}</textarea></label>
+    <div class="modal-meta">
+      <label class="field"><span class="eyebrow">Week</span><select class="input" data-act="week">
+        ${weeks().map((w) => `<option value="${w.n}" ${w.n === i.milestone ? 'selected' : ''}>Week of ${esc(fmtMonday(w.monday))}</option>`).join('')}
+      </select></label>
+      <div class="field"><span class="eyebrow">Tags</span><div class="tag-edit">
+        ${tagsOf(i).map((t) => `<span class="tag">${esc(t)}<button type="button" class="tag-x" data-act="untag" data-val="${esc(t)}" aria-label="Remove tag ${esc(t)}">×</button></span>`).join('')}
+        <input class="tag-input" type="text" list="tagSuggest" data-act="tag-input" placeholder="Add a tag, press Enter" aria-label="Add a tag" maxlength="50" />
+        <datalist id="tagSuggest">${(S.repoLabels || []).filter((l) => !SYSTEM_LABEL.test(l) && !labelNames(i).includes(l)).map((l) => `<option value="${esc(l)}"></option>`).join('')}</datalist>
+      </div></div>
+    </div>
+    <div class="field">
+      <div class="field-head"><span class="eyebrow">Notes <span class="eyebrow-note">Markdown supported</span></span>
+        <div class="seg seg-sm" role="group" aria-label="Notes view">
+          <button type="button" data-act="note-mode" data-val="write" class="${S.notePreview ? '' : 'is-active'}" aria-pressed="${!S.notePreview}">Write</button>
+          <button type="button" data-act="note-mode" data-val="preview" class="${S.notePreview ? 'is-active' : ''}" aria-pressed="${S.notePreview}">Preview</button>
+        </div>
+      </div>
+      ${S.notePreview
+        ? `<div class="md" id="notePreview">${S.mdCache.has(S.previewText) ? S.mdCache.get(S.previewText) : '<span class="muted small">Rendering…</span>'}</div>`
+        : `<textarea class="input autosize note-lg" rows="3" data-act="note" placeholder="Add notes, blockers, or progress updates... Markdown works: **bold**, - lists, - [ ] checklists, links.">${esc(i.body)}</textarea>`}
+    </div>
     <div class="field"><span class="eyebrow">Comments</span>${commentsHTML(i.number)}</div>
     <div class="modal-foot">
       ${i.html_url ? `<a href="${esc(i.html_url)}" target="_blank" rel="noopener" class="link-btn">Open #${i.number} on GitHub ↗</a>` : '<span></span>'}
     </div>
   </div></div>`;
   $('#modalRoot').querySelectorAll('textarea.autosize').forEach(autosize);
+  if (S.notePreview) renderNotePreview();
+  if (!S.repoLabels) loadRepoLabels();
+}
+
+async function renderNotePreview() {
+  const text = S.previewText;
+  const box = () => $('#notePreview');
+  if (!text.trim()) { if (box()) box().innerHTML = '<span class="muted small">Nothing to preview yet.</span>'; return; }
+  if (!S.mdCache.has(text)) {
+    try {
+      const { data } = await S.gh.renderMarkdown(text);
+      S.mdCache.set(text, data);
+    } catch (e) {
+      if (box()) box().innerHTML = `<span class="small err">Couldn't render the preview: ${esc(e.message)}</span>`;
+      return;
+    }
+  }
+  const el = box();
+  if (!el || S.previewText !== text) return;
+  el.innerHTML = S.mdCache.get(text);
+  el.querySelectorAll('a[href]').forEach((a) => { if (!a.getAttribute('href').startsWith('#')) { a.target = '_blank'; a.rel = 'noopener noreferrer'; } });
+}
+
+function setNoteMode(mode) {
+  const ta = $('#modalRoot [data-act=note]');
+  const i = issueByN(S.modalN);
+  if (!i) return;
+  S.previewText = ta ? ta.value : i.body;
+  S.notePreview = mode === 'preview';
+  renderModal();
+}
+
+async function loadRepoLabels() {
+  S.repoLabels = [];
+  try {
+    const { data } = await S.gh.labels();
+    S.repoLabels = data.map((l) => l.name);
+    const dl = $('#tagSuggest');
+    const i = issueByN(S.modalN);
+    if (dl && i) dl.innerHTML = S.repoLabels.filter((l) => !SYSTEM_LABEL.test(l) && !labelNames(i).includes(l)).map((l) => `<option value="${esc(l)}"></option>`).join('');
+  } catch { /* suggestions are optional */ }
+}
+
+async function addTag(n, raw) {
+  const i = issueByN(n);
+  const name = (raw || '').replace(/\s+/g, ' ').trim().slice(0, 50);
+  if (!i || !name) return;
+  if (SYSTEM_LABEL.test(name)) return toast('That name is reserved for the tracker’s own labels. Pick another tag.', 'error');
+  if (labelNames(i).some((l) => l.toLowerCase() === name.toLowerCase())) return;
+  let label = (S.repoLabels || []).find((l) => l.toLowerCase() === name.toLowerCase());
+  if (!label) {
+    try { await S.gh.createLabel({ name, color: 'c5cbd3', description: 'Tag added from the tracker' }); }
+    catch (e) { if (e.status !== 422) return toast(`Couldn't create the tag: ${e.message}`, 'error'); }
+    label = name;
+    S.repoLabels?.push(name);
+  }
+  const labels = labelNames(i).concat(label);
+  await patchIssue(n, { labels }, (x) => { x.labels = labels.map((l) => ({ name: l })); }, false);
+  renderBody();
+  if (S.modalN === n) { renderModal(); $('#modalRoot .tag-input')?.focus(); }
+}
+
+function removeTag(n, name) {
+  const i = issueByN(n);
+  if (!i) return;
+  const labels = labelNames(i).filter((l) => l !== name);
+  return patchIssue(n, { labels }, (x) => { x.labels = labels.map((l) => ({ name: l })); });
+}
+
+async function moveToWeek(n, ms) {
+  const i = issueByN(n);
+  const w = weeks().find((x) => x.n === ms);
+  if (!i || !w || i.milestone === ms) return;
+  const ok = await patchIssue(n, { milestone: ms }, (x) => { x.milestone = ms; });
+  if (!ok) return;
+  if (ms !== S.weekNo) {
+    S.issues = S.issues.filter((x) => x.number !== n);
+    closeModal();
+    saveCache();
+    renderBody();
+  }
+  toast(`Moved to the week of ${fmtMonday(w.monday)}.`);
+}
+
+async function saveCommentEdit(n, id, body) {
+  const text = body.trim();
+  if (!text) return;
+  try {
+    const { data } = await S.gh.updateComment(id, text);
+    const c = S.comments.get(n);
+    if (c) c.list = c.list.map((x) => (x.id === id ? slimComment(data) : x));
+    S.editingComment = null;
+    updateCommentLists(n);
+  } catch (e) {
+    toast(`Couldn't save the comment: ${e.message}`, 'error');
+  }
+}
+
+async function deleteComment(n, id) {
+  const ok = await confirmDialog({ title: 'Delete this comment?', body: 'It is removed from the task on GitHub too. This can’t be undone.', ok: 'Delete', danger: true });
+  if (!ok) return;
+  try {
+    await S.gh.deleteComment(id);
+    const c = S.comments.get(n);
+    if (c) c.list = c.list.filter((x) => x.id !== id);
+    const i = issueByN(n);
+    if (i && c) i.comments = c.list.length;
+    updateCommentLists(n);
+    renderBody();
+  } catch (e) {
+    toast(`Couldn't delete the comment: ${e.message}`, 'error');
+  }
 }
 
 function refreshViews(n) {
@@ -1459,6 +1613,12 @@ function bindEvents() {
       case 'set-priority': return el.getAttribute('aria-pressed') === 'true' ? null : setPriority(n, el.dataset.val);
       case 'set-owner': return el.getAttribute('aria-pressed') === 'true' ? null : passTo(n, el.dataset.val);
       case 'ask-update': return askForUpdate(n);
+      case 'untag': return removeTag(n, el.dataset.val);
+      case 'note-mode': return setNoteMode(el.dataset.val);
+      case 'c-edit': S.editingComment = Number(el.dataset.cid); updateCommentLists(n); el.closest('.comment-list')?.querySelector(`.comment[data-cid="${el.dataset.cid}"] textarea`)?.focus(); document.querySelectorAll('.comment-edit textarea').forEach(autosize); return;
+      case 'c-cancel': S.editingComment = null; return updateCommentLists(n);
+      case 'c-save': return saveCommentEdit(n, Number(el.dataset.cid), el.closest('.comment-edit').querySelector('textarea').value);
+      case 'c-del': return deleteComment(n, Number(el.dataset.cid));
     }
   });
 
@@ -1476,6 +1636,8 @@ function bindEvents() {
       case 'owner': return setOwner(n, t.value);
       case 'note': return saveNote(n, t.value);
       case 'title': return saveTitle(n, t.value);
+      case 'week': return moveToWeek(n, Number(t.value));
+      case 'tag-input': if ((S.repoLabels || []).includes(t.value)) addTag(n, t.value); return;
     }
   });
 
@@ -1508,6 +1670,7 @@ function bindEvents() {
       if ($('#drawer')) return closeSettings();
       if (S.modalN) return closeModal();
     }
+    if (e.key === 'Enter' && t.dataset?.act === 'tag-input') { e.preventDefault(); const n = Number(t.closest('[data-n]')?.dataset.n); const v = t.value; t.value = ''; return addTag(n, v); }
     if (e.key === 'Enter' && (t.dataset?.act === 'title' || t.dataset?.focus)) { e.preventDefault(); t.blur(); }
     // Enter on a new task's priority/owner dropdown adds the task, same as Enter in its title box.
     if (e.key === 'Enter' && t.tagName === 'SELECT' && t.closest('.add-form')) { e.preventDefault(); t.closest('.add-form').requestSubmit(); }

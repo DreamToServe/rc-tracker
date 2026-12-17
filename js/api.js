@@ -113,4 +113,14 @@ export class GitHub {
 
   comments(n) { return this.listAll(`${this.r}/issues/${n}/comments?per_page=100`); }
   addComment(n, body) { return this.req(`${this.r}/issues/${n}/comments`, { method: 'POST', body: { body } }); }
+  updateComment(id, body) { return this.req(`${this.r}/issues/comments/${id}`, { method: 'PATCH', body: { body } }); }
+  deleteComment(id) { return this.req(`${this.r}/issues/comments/${id}`, { method: 'DELETE' }); }
+
+  labels() { return this.listAll(`${this.r}/labels?per_page=100`); }
+  createLabel(body) { return this.req(`${this.r}/labels`, { method: 'POST', body }); }
+
+  // GitHub renders (and sanitizes) Markdown exactly as github.com shows it.
+  renderMarkdown(text) {
+    return this.req('/markdown', { method: 'POST', body: { text, mode: 'gfm', context: this.repo }, accept: 'text/html', raw: true });
+  }
 }
